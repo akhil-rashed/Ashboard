@@ -13,8 +13,10 @@
 |---|---|
 | **Liquid glass look** | Drifting colour glow, glass keys, springy presses |
 | **Themes** | Five palettes, or your own photo |
-| **Smart typing** | Suggestions, autocorrect with undo, English swipe typing |
+| **Smart typing** | Suggestions, autocorrect with undo, swipe typing where a word list exists |
 | **Clipboard** | Your last six copied texts |
+| **Languages** | 82 layouts, including Hindi, Bengali, Assamese, Arabic and Japanese kana |
+| **Editing** | Select, copy, cut, paste and cursor keys |
 | **Emoji** | Categories and recents |
 | **Voice** | Hands over to your phone's voice typing |
 
