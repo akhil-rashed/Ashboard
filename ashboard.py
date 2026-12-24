@@ -95,12 +95,37 @@ class Setup : Activity() {
     label("Soft glass. Smooth typing.", 15f)
     button("1  Enable Ashboard") { startActivity(Intent(Settings.ACTION_INPUT_METHOD_SETTINGS)) }
     button("2  Switch keyboard") { getSystemService(InputMethodManager::class.java).showInputMethodPicker() }
+    label("Languages", 20f)
+    button("Choose languages") {
+      val all = assets.open("langs.txt").bufferedReader().readLines().map { it.split("|") }
+      val on = p.getStringSet("langs", setOf("en", "hi", "bn", "as"))!!.toMutableSet()
+      android.app.AlertDialog.Builder(this).setTitle("Languages")
+        .setMultiChoiceItems(all.map { it[1] }.toTypedArray(), BooleanArray(all.size) { all[it][0] in on }) { _, i, c -> if (c) on.add(all[i][0]) else on.remove(all[i][0]) }
+        .setPositiveButton("Save") { _, _ -> p.edit().putStringSet("langs", on).apply() }.show()
+    }
+    fun choice(key: String, title: String, names: List<String>, values: List<Int>, def: Int) {
+      fun text() = title + "  •  " + names[values.indexOf(p.getInt(key, def)).coerceAtLeast(0)]
+      button(text()) { p.edit().putInt(key, values[(values.indexOf(p.getInt(key, def)) + 1) % values.size]).apply(); it.text = text() }
+    }
+    label("Look and feel", 20f)
+    choice("theme", "Theme", listOf("Iris", "Lagoon", "Peach", "Midnight", "Cloud"), listOf(0, 1, 2, 3, 4), 0)
+    choice("effect", "Touch effect", listOf("None", "Ripple", "Sparkle"), listOf(0, 1, 2), 1)
+    choice("height", "Keyboard height", listOf("Short", "Normal", "Tall", "Extra tall"), listOf(88, 100, 110, 118), 100)
+    choice("radius", "Key shape", listOf("Square", "Soft", "Round"), listOf(5, 13, 23), 13)
+    choice("hold", "Long press", listOf("Fast", "Normal", "Slow"), listOf(220, 350, 550), 350)
     button("Choose photo background") { startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).setType("image/*").addCategory(Intent.CATEGORY_OPENABLE), 1) }
     button("Remove photo") { File(filesDir, "bg.jpg").delete(); Toast.makeText(this, "Removed", Toast.LENGTH_SHORT).show() }
     fun toggle(key: String, name: String, def: Boolean) {
       fun text() = name + if (p.getBoolean(key, def)) "  •  On" else "  •  Off"
       button(text()) { p.edit().putBoolean(key, !p.getBoolean(key, def)).apply(); it.text = text() }
     }
+    label("Typing", 20f)
+    toggle("numrow", "Number row", false)
+    toggle("popup", "Key pop-up", true)
+    toggle("swipe", "Swipe typing", true)
+    toggle("suggest", "Suggestions", true)
+    toggle("caps", "Auto-capitalise", true)
+    toggle("period", "Double space for full stop", true)
     toggle("vibe", "Vibration", true)
     toggle("sound", "Key sound", false)
     toggle("auto", "Autocorrect", true)
@@ -129,7 +154,7 @@ import android.view.inputmethod.EditorInfo
 class Ime : InputMethodService() {
   private var board: Board? = null
   private var undo: Pair<String, String>? = null
-  override fun onCreateInputView(): View { Words.load(this); return Board(this).also { board = it } }
+  override fun onCreateInputView(): View { return Board(this).also { board = it } }
   override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
     super.onStartInputView(info, restarting)
     val number = (info?.inputType ?: 0) and 15 in 2..4
@@ -139,25 +164,36 @@ class Ime : InputMethodService() {
   }
   override fun onUpdateSelection(a: Int, b: Int, c: Int, d: Int, e: Int, f: Int) {
     super.onUpdateSelection(a, b, c, d, e, f); caps()
-    board?.suggest(if (smart() && word().isNotEmpty()) Words.suggest(word()) else emptyList())
+    board?.suggest(if (on("suggest") && smart() && word().isNotEmpty()) Words.suggest(word()) else emptyList())
   }
   private fun caps() {
     val type = currentInputEditorInfo?.inputType ?: return
-    board?.autoShift((currentInputConnection?.getCursorCapsMode(type) ?: 0) != 0)
+    board?.autoShift(on("caps") && (currentInputConnection?.getCursorCapsMode(type) ?: 0) != 0)
   }
   private fun smart(): Boolean {
     val t = currentInputEditorInfo?.inputType ?: return false
     return t and 15 == 1 && t and 0xff0 !in listOf(0x10, 0x20, 0x80, 0x90, 0xd0, 0xe0)
   }
   private fun before(n: Int) = currentInputConnection?.getTextBeforeCursor(n, 0)?.toString() ?: ""
-  private fun word() = before(32).takeLastWhile { it.isLetter() }
+  private fun word() = before(32).takeLastWhile { it.isLetter() || Character.getType(it).toByte() in listOf(Character.NON_SPACING_MARK, Character.COMBINING_SPACING_MARK) }
+  private fun on(k: String) = getSharedPreferences("ash", MODE_PRIVATE).getBoolean(k, true)
   fun type(s: String) {
     undo = null
     val w = word()
     if (s in listOf(" ", ".", ",") && w.isNotEmpty() && smart() && getSharedPreferences("ash", MODE_PRIVATE).getBoolean("auto", true)) {
       Words.fix(w)?.let { currentInputConnection?.deleteSurroundingText(w.length, 0); currentInputConnection?.commitText(it + s, 1); undo = w to it + s; return }
     }
+    val two = before(2)
+    if (s == " " && on("period") && smart() && two.length == 2 && two[0].isLetter() && two[1] == ' ') {
+      currentInputConnection?.deleteSurroundingText(1, 0); currentInputConnection?.commitText(". ", 1); return
+    }
     currentInputConnection?.commitText(s, 1)
+  }
+  fun edit(a: String) {
+    val menu = mapOf("Select all" to android.R.id.selectAll, "Copy" to android.R.id.copy, "Cut" to android.R.id.cut, "Paste" to android.R.id.paste)
+    val move = mapOf("←" to 21, "→" to 22, "↑" to 19, "↓" to 20, "Home" to 122, "End" to 123)
+    menu[a]?.let { currentInputConnection?.performContextMenuAction(it) }
+    move[a]?.let { press(it) }
   }
   fun pick(s: String) {
     currentInputConnection?.deleteSurroundingText(word().length, 0)
@@ -228,7 +264,7 @@ class Board(private val ime: Ime) : View(ime) {
     Theme("#eef1fb", "#dde6f6", "#c7b8ff", "#1c1d24", "#6d5dfc"))
   private val prefs = ime.getSharedPreferences("ash", Context.MODE_PRIVATE)
   private var theme = prefs.getInt("theme", 0)
-  private val d = resources.displayMetrics.density
+  private var d = resources.displayMetrics.density
   private val p = Paint(Paint.ANTI_ALIAS_FLAG)
   private val keys = mutableListOf<Key>()
   private var mode = 0 // 0 letters, 1 symbols, 2 more symbols, 3 emoji
@@ -243,6 +279,17 @@ class Board(private val ime: Ime) : View(ime) {
   private var scroll = 0f
   private var tab = 1
   private var lastShift = 0L
+  private val langs = ime.assets.open("langs.txt").bufferedReader().readLines().map { it.split("|") }
+  private val fx = mutableListOf<Triple<Float, Float, Long>>()
+  private val lang get() = langs.firstOrNull { it[0] == prefs.getString("lang", "en") } ?: langs[0]
+  private val extra get() = if (prefs.getBoolean("numrow", false)) 54 * d else 0f
+  private fun gridEnd() = 210 * d + extra
+  private fun nextLang() {
+    val on = prefs.getStringSet("langs", setOf("en", "hi", "bn", "as"))!!
+    val list = langs.map { it[0] }.filter { it in on }.ifEmpty { listOf("en") }
+    prefs.edit().putString("lang", list[(list.indexOf(lang[0]) + 1) % list.size]).apply()
+    shift = 0; Words.load(ime, lang[0]); anim = now(); layoutKeys()
+  }
   private var sugs = listOf<String>()
   private var swiping = false
   private var trail = ""
@@ -262,10 +309,12 @@ class Board(private val ime: Ime) : View(ime) {
   fun start(m: Int) {
     val file = File(ime.filesDir, "bg.jpg")
     photo = if (file.exists()) BitmapFactory.decodeFile(file.path, BitmapFactory.Options().apply { inSampleSize = 2 }) else null
+    d = resources.displayMetrics.density * prefs.getInt("height", 100) / 100f
+    Words.load(ime, lang[0]); requestLayout()
     anim = now(); mode = m; theme = prefs.getInt("theme", 0); layoutKeys() }
-  fun autoShift(on: Boolean) { if (shift != 2) { shift = if (on) 1 else 0; invalidate() } }
+  fun autoShift(on: Boolean) { if (lang.size < 8 && shift != 2) { shift = if (on) 1 else 0; invalidate() } }
 
-  override fun onMeasure(w: Int, h: Int) = setMeasuredDimension(MeasureSpec.getSize(w), (272 * d).toInt())
+  override fun onMeasure(w: Int, h: Int) = setMeasuredDimension(MeasureSpec.getSize(w), (272 * d + extra).toInt())
   override fun onSizeChanged(w: Int, h: Int, ow: Int, oh: Int) = layoutKeys()
 
   private fun row(y: Float, items: List<String>, weights: List<Float>, inset: Float = 0f, hints: String = "") {
@@ -283,11 +332,20 @@ class Board(private val ime: Ime) : View(ime) {
   private fun layoutKeys() {
     if (width == 0) return
     keys.clear()
-    val y = 48 * d; val h = 54 * d
-    val bar = if (mode == 3) tabs.map { "tab:$it" } else if (mode == 0 && sugs.isNotEmpty()) sugs.map { "sug:$it" } else listOf("emoji", "clip", "mic", "theme", "settings", "hide")
+    val h = 54 * d; val y = 48 * d + extra
+    val bar = if (mode == 3) tabs.map { "tab:$it" } else if (mode == 0 && sugs.isNotEmpty()) sugs.map { "sug:$it" } else listOf("emoji", "clip", "edit", "mic", "theme", "settings", "hide")
     val bw = width.toFloat() / bar.size
     bar.forEachIndexed { i, c -> keys.add(Key(c, RectF(i * bw, 0f, (i + 1) * bw, 46 * d))) }
-    if (mode == 4) {
+    if (extra > 0 && mode < 3) chars(48 * d, "1234567890")
+    if (mode == 5) {
+      listOf("Select all", "Copy", "Cut", "Paste", "Home", "↑", "End", "←", "↓", "→").forEachIndexed { i, n ->
+        val col = if (i < 4) i else (i - 4) % 3
+        val cw = width / (if (i < 4) 4f else 3f)
+        val top = y + (if (i < 4) 0 else 1 + (i - 4) / 3) * h
+        keys.add(Key("e:$n", RectF(col * cw + 4 * d, top + 4 * d, (col + 1) * cw - 4 * d, top + 50 * d)))
+      }
+      row(y + 3 * h, listOf("abc", " ", "del"), listOf(2f, 6f, 2f))
+    } else if (mode == 4) {
       clips().take(6).forEachIndexed { i, _ ->
         val x = (i % 2) * width / 2f; val top = y + (i / 2) * h
         keys.add(Key("clip:$i", RectF(x + 5 * d, top + 4 * d, x + width / 2f - 5 * d, top + 50 * d)))
@@ -297,16 +355,20 @@ class Board(private val ime: Ime) : View(ime) {
       row(y + 3 * h, listOf("abc", " ", "del"), listOf(2f, 6f, 2f))
     } else {
       if (mode == 0) {
-        chars(y, "qwertyuiop", "1234567890")
-        chars(y + h, "asdfghjkl", "@#$&*-+()", width * .045f)
+        val l = lang
+        val o = if (shift > 0 && l.size >= 8) 5 else 2
+        val r1 = l.getOrElse(o) { l[2] }
+        val r2 = l.getOrElse(o + 1) { l[3] }
+        chars(y, r1, if (extra == 0f && r1.first() < 'z') "1234567890" else "")
+        chars(y + h, r2, if (r2.first() < 'z') "@#$&*-+()" else "", if (r2.length < r1.length) width * .04f else 0f)
       } else {
         chars(y, if (mode == 1) "1234567890" else "~`|•√π÷×¶∆")
         chars(y + h, if (mode == 1) "@#₹_&-+()/" else "£€$¢^°={}\\")
       }
-      val third = when (mode) { 0 -> "zxcvbnm"; 1 -> "*\"':;!?"; else -> "%©®™✓[]" }
+      val third = when (mode) { 0 -> lang.getOrElse(if (shift > 0 && lang.size >= 8) 7 else 4) { lang[4] }; 1 -> "*\"':;!?"; else -> "%©®™✓[]" }
       val first = when (mode) { 0 -> "shift"; 1 -> "more"; else -> "sym" }
-      row(y + 2 * h, listOf(first) + third.map { it.toString() } + "del", listOf(1.5f) + List(7) { 1f } + 1.5f)
-      row(y + 3 * h, listOf(if (mode == 0) "sym" else "abc", ",", "emoji", " ", ".", "enter"), listOf(1.5f, 1f, 1f, 4.5f, 1f, 1.5f))
+      row(y + 2 * h, listOf(first) + third.map { it.toString() } + "del", listOf(1.5f) + List(third.length) { 1f } + 1.5f)
+      row(y + 3 * h, listOf(if (mode == 0) "sym" else "abc", ",", "emoji", "globe", " ", ".", "enter"), listOf(1.5f, 1f, 1f, 1f, 3.5f, 1f, 1.5f))
     }
     invalidate()
   }
@@ -365,7 +427,7 @@ class Board(private val ime: Ime) : View(ime) {
     c.translate(0f, (1 - e) * 18 * d)
     if (mode == 3) {
       val cell = w / 8f
-      c.save(); c.clipRect(0f, 48 * d, w, 210 * d)
+      c.save(); c.clipRect(0f, 48 * d, w, gridEnd())
       p.textSize = 27 * d; p.color = text
       list().forEachIndexed { i, em -> c.drawText(em, (i % 8 + .5f) * cell, 48 * d + (i / 8) * cell - scroll + cell * .7f, p) }
       c.restore()
@@ -376,7 +438,7 @@ class Board(private val ime: Ime) : View(ime) {
       val toolbar = r.top == 0f
       val press = if (k === down) .91f else lifted[k.code]?.let { .91f + .09f * OvershootInterpolator(3f).getInterpolation(((now() - it) / 220f).coerceIn(0f, 1f)) } ?: 1f
       c.save(); c.scale(press, press, r.centerX(), r.centerY())
-      if (!toolbar) glass(c, r, k === down || k.code == "enter" || (k.code == "shift" && shift > 0), t, 13 * d)
+      if (!toolbar) glass(c, r, k === down || k.code == "enter" || (k.code == "shift" && shift > 0), t, prefs.getInt("radius", 13) * d)
       else if (k === down) glass(c, RectF(r.centerX() - 22 * d, 5 * d, r.centerX() + 22 * d, 43 * d), false, t, 19 * d)
       var label = when {
         k.code.startsWith("tab:") || k.code.startsWith("sug:") -> k.code.drop(4)
@@ -384,7 +446,8 @@ class Board(private val ime: Ime) : View(ime) {
         k.code == "sym" -> "?123"
         k.code == "abc" -> "ABC"
         k.code == "more" -> "=\\<"
-        k.code == " " -> "ashboard"
+        k.code == " " -> lang[1]
+        k.code.startsWith("e:") -> k.code.drop(2)
         k.code == "clear" -> "Clear all"
         k.code.length == 1 -> if (mode == 0 && shift > 0) k.code.uppercase() else k.code
         else -> null
@@ -408,15 +471,24 @@ class Board(private val ime: Ime) : View(ime) {
     }
     val f = ease(flash, 500f)
     if (f < 1f) { p.color = accent; p.alpha = (110 * (1 - f)).toInt(); c.drawCircle(w / 2, h, w * f, p); p.alpha = 255 }
+    val style = prefs.getInt("effect", 1)
+    fx.removeAll { now() - it.third > 450 }
+    if (style > 0) fx.forEach { (x, y, at) ->
+      val a = (now() - at) / 450f
+      p.color = accent; p.alpha = (200 * (1 - a)).toInt()
+      if (style == 1) { p.style = Paint.Style.STROKE; p.strokeWidth = 3 * d; c.drawCircle(x, y, 44 * d * a, p) }
+      else for (i in 0..6) c.drawCircle(x + cos(i * .9) .toFloat() * 46 * d * a, y + sin(i * .9).toFloat() * 46 * d * a, 4 * d * (1 - a), p)
+      p.style = Paint.Style.FILL; p.alpha = 255
+    }
     down?.let { k ->
-      if (!swiping && k.code.length == 1 && k.code != " " && k.r.top > 0) {
+      if (prefs.getBoolean("popup", true) && !swiping && k.code.length == 1 && k.code != " " && k.r.top > 0) {
         val b = RectF(k.r.left - 9 * d, maxOf(0f, k.r.top - 58 * d), k.r.right + 9 * d, k.r.top - 3 * d)
         glass(c, b, true, t, 18 * d)
         p.color = Color.WHITE; p.textSize = 29 * d
         c.drawText(if (mode == 0 && shift > 0) k.code.uppercase() else k.code, b.centerX(), b.centerY() + 10 * d, p)
       }
     }
-    if (now() - anim < 450 || now() - flash < 520 || lifted.values.any { now() - it < 240 }) postInvalidateOnAnimation()
+    if (now() - anim < 450 || now() - flash < 520 || fx.isNotEmpty() || lifted.values.any { now() - it < 240 }) postInvalidateOnAnimation()
     else postInvalidateDelayed(40)
   }
 
@@ -429,6 +501,8 @@ class Board(private val ime: Ime) : View(ime) {
     when (name) {
       "emoji" -> { path.addCircle(12f, 12f, 10f, Path.Direction.CW); path.addArc(7f, 8f, 17f, 18f, 20f, 140f); line(9, 9, 9, 10); line(15, 9, 15, 10) }
       "theme" -> { path.addCircle(12f, 12f, 10f, Path.Direction.CW); line(12, 2, 12, 22); line(12, 7, 20, 7); line(12, 12, 22, 12); line(12, 17, 20, 17) }
+      "globe" -> { path.addCircle(12f, 12f, 10f, Path.Direction.CW); path.addOval(7f, 2f, 17f, 22f, Path.Direction.CW); line(2, 12, 22, 12) }
+      "edit" -> { line(9, 3, 15, 3); line(12, 3, 12, 21); line(9, 21, 15, 21); line(6, 8, 2, 12, 6, 16); line(18, 8, 22, 12, 18, 16) }
       "mic" -> { path.addRoundRect(9f, 2f, 15f, 14f, 3f, 3f, Path.Direction.CW); path.addArc(5f, 4f, 19f, 18f, 0f, 180f); line(12, 18, 12, 22) }
       "clip" -> { path.addRoundRect(5f, 4f, 19f, 22f, 2f, 2f, Path.Direction.CW); line(9, 4, 9, 2, 15, 2, 15, 4); line(9, 11, 15, 11); line(9, 16, 15, 16) }
       "left" -> line(15, 5, 8, 12, 15, 19)
@@ -465,17 +539,17 @@ class Board(private val ime: Ime) : View(ime) {
         startX = e.getX(i); startY = e.getY(i); lastX = startX; lastY = startY; used = false
         swiping = false; line.reset(); line.moveTo(startX, startY)
         down = keys.firstOrNull { it.r.contains(startX, startY) || (it.r.top > 0 && RectF(it.r).apply { inset(-2.5f * d, -4 * d) }.contains(startX, startY)) }
-        if (down != null) feedback()
-        if (down?.code == "del") postDelayed(repeat, 400) else postDelayed(hold, 380)
+        if (down != null) { feedback(); fx.add(Triple(startX, startY, now())) }
+        if (down?.code == "del") postDelayed(repeat, 400) else postDelayed(hold, prefs.getInt("hold", 350).toLong())
         invalidate()
       }
       MotionEvent.ACTION_MOVE -> {
         val n = e.findPointerIndex(pointer); if (n < 0) return true
         val x = e.getX(n); val y = e.getY(n)
         val first = down?.code ?: ""
-        if (mode == 0 && first.length == 1 && first[0] in 'a'..'z') {
+        if (mode == 0 && first.length == 1 && first[0].isLetter() && prefs.getBoolean("swipe", true)) {
           line.lineTo(x, y)
-          val over = keys.firstOrNull { it.r.contains(x, y) && it.code.length == 1 && it.code[0] in 'a'..'z' }?.code
+          val over = keys.firstOrNull { it.r.contains(x, y) && it.code.length == 1 && it.code[0].isLetter() }?.code
           if (!swiping && over != null && over != first && abs(x - startX) + abs(y - startY) > 30 * d) {
             swiping = true; trail = first; removeCallbacks(hold)
           }
@@ -484,10 +558,10 @@ class Board(private val ime: Ime) : View(ime) {
         if (down?.code == " " && abs(x - lastX) > 14 * d) {
           ime.press(if (x > lastX) KeyEvent.KEYCODE_DPAD_RIGHT else KeyEvent.KEYCODE_DPAD_LEFT)
           lastX = x; used = true; removeCallbacks(hold)
-        } else if (mode == 3 && startY in 48 * d..210 * d) {
+        } else if (mode == 3 && startY in 48 * d..gridEnd()) {
           if (abs(y - startY) > 8 * d) used = true
           if (used) {
-            val max = maxOf(0f, ((list().size + 7) / 8) * (width / 8f) - 162 * d)
+            val max = maxOf(0f, ((list().size + 7) / 8) * (width / 8f) - (gridEnd() - 48 * d))
             scroll = (scroll + lastY - y).coerceIn(0f, max); lastY = y; invalidate()
           }
         }
@@ -506,7 +580,7 @@ class Board(private val ime: Ime) : View(ime) {
       Words.swipe(trail)?.let { ime.swiped(it, shift > 0) }
     } else if (commit && !used) {
       if (k != null) act(k.code)
-      else if (mode == 3 && startY in 48 * d..210 * d) {
+      else if (mode == 3 && startY in 48 * d..gridEnd()) {
         val cell = width / 8f
         val n = ((startY - 48 * d + scroll) / cell).toInt() * 8 + (startX / cell).toInt()
         list().getOrNull(n)?.let { em ->
@@ -524,10 +598,13 @@ class Board(private val ime: Ime) : View(ime) {
 
   private fun act(code: String) {
     if (code.startsWith("clip:")) { clips().getOrNull(code.drop(5).toInt())?.let { ime.type(it); flash = now() }; go(0); return }
+    if (code.startsWith("e:")) { ime.edit(code.drop(2)); return }
     if (code.startsWith("sug:")) { ime.pick(code.drop(4)); return }
     if (code.startsWith("tab:")) { tab = tabs.indexOf(code.drop(4)); scroll = 0f; return }
     when (code) {
       "emoji" -> go(3)
+      "edit" -> go(5)
+      "globe" -> nextLang()
       "abc" -> go(0)
       "sym" -> go(1)
       "more" -> go(2)
@@ -544,11 +621,11 @@ class Board(private val ime: Ime) : View(ime) {
       "shift" -> {
         val now = System.currentTimeMillis()
         shift = if (now - lastShift < 300) 2 else if (shift == 0) 1 else 0
-        lastShift = now
+        lastShift = now; layoutKeys()
       }
       else -> {
         val out = if (mode == 0 && shift > 0) code.uppercase() else code
-        if (shift == 1) shift = 0
+        if (shift == 1) { shift = 0; layoutKeys() }
         ime.type(out)
       }
     }
@@ -565,10 +642,13 @@ import kotlin.math.ln
 object Words {
   @Volatile private var list: List<String> = emptyList()
   @Volatile private var set: Set<String> = emptySet()
-  fun load(c: Context) {
-    if (list.isEmpty()) thread {
-      val all = c.assets.open("words.txt").bufferedReader().readLines()
-      set = all.toHashSet(); list = all
+  @Volatile var lang = ""
+  fun load(c: Context, code: String) {
+    if (code == lang) return
+    lang = code; list = emptyList(); set = emptySet()
+    thread {
+      val all = runCatching { c.assets.open("words_$code.txt").bufferedReader().readLines() }.getOrDefault(emptyList())
+      if (code == lang) { set = all.toHashSet(); list = all }
     }
   }
   fun suggest(w: String): List<String> {
@@ -578,7 +658,7 @@ object Words {
   }
   fun fix(w: String): String? {
     val l = w.lowercase()
-    if (l == "i") return "I"
+    if (l == "i" && lang == "en") return "I"
     if (l.length < 3 || l in set) return null
     return list.firstOrNull { near(l, it) }?.let { match(w, it) }
   }
@@ -616,9 +696,49 @@ object Words {
 }
 ''')
 
-import urllib.request
-url = 'https://raw.githubusercontent.com/hermitdave/FrequencyWords/master/content/2018/en/en_50k.txt'
-raw = urllib.request.urlopen(url, timeout=60).read().decode('utf-8')
-words = [l.split()[0] for l in raw.splitlines() if l.strip()]
-w('app/src/main/assets/words.txt', '\n'.join(x for x in words if x.isascii() and x.isalpha()))
+import urllib.request, unicodedata
+L = []
+def add(code, name, rows, shifted=''):
+    L.append('|'.join([code, name] + rows.split() + shifted.split()))
+for item in 'en:English es:Español:ñ pt:Português:ç it:Italiano nl:Nederlands sv:Svenska:åöä no:Norsk:åøæ da:Dansk:åæø fi:Suomi:åöä is:Íslenska:ðæöþ pl:Polski:łąę cs:Čeština:ěšč sk:Slovenčina:ľšč hu:Magyar:éáő ro:Română:ăîâ hr:Hrvatski:čćž sl:Slovenščina:čšž et:Eesti:õäö lv:Latviešu:āēī lt:Lietuvių:ąčę sq:Shqip:ëç tr:Türkçe:ğüş az:Azərbaycan:əöğ uz:Oʻzbek id:Indonesia ms:Melayu tl:Filipino:ñ vi:TiếngViệt:ăâđêôơư sw:Kiswahili zu:isiZulu xh:isiXhosa so:Soomaali ha:Hausa:ɓɗƙ yo:Yorùbá:ẹọṣ ig:Igbo:ịọụ af:Afrikaans:êë ca:Català:ç eu:Euskara:ñ gl:Galego:ñ ga:Gaeilge:áéí cy:Cymraeg:ŵŷ mt:Malti:ħġż lb:Lëtzebuergesch:ëé eo:Esperanto:ĉĝŭ jv:Jawa su:Sunda rw:Kinyarwanda mg:Malagasy mi:Māori:āēō br:Brezhoneg:ñ'.split():
+    a = item.split(':')
+    add(a[0], a[1], 'qwertyuiop asdfghjkl' + (a[2] if len(a) > 2 else '') + ' zxcvbnm')
+add('fr', 'Français', 'azertyuiop qsdfghjklm wxcvbné')
+add('de', 'Deutsch', 'qwertzuiopü asdfghjklöä yxcvbnmß')
+for c, n in [('ru', 'Русский'), ('be', 'Беларуская'), ('bg', 'Български'), ('kk', 'Қазақ'), ('ky', 'Кыргыз')]:
+    add(c, n, 'йцукенгшщзх фывапролджэ ячсмитьбю')
+add('uk', 'Українська', 'йцукенгшщзх фівапролджє ячсмитьбю')
+add('sr', 'Српски', 'љњертзуиопш асдфгхјклчћ џцвбнмђж')
+add('mk', 'Македонски', 'љњертѕуиопш асдфгхјклчќ зџцвбнмѓж')
+add('mn', 'Монгол', 'фцужэнгшүзк йыбөахролдп ячёсмитьвю')
+add('el', 'Ελληνικά', 'ςερτυθιοπ ασδφγηξκλ ζχψωβνμ')
+add('he', 'עברית', 'קראטוןםפ שדגכעיחלךף זסבהנמצתץ')
+add('ar', 'العربية', 'ضصثقفغعهخحجد شسيبلاتنمكط ئءؤرىةوزظذ')
+add('fa', 'فارسی', 'ضصثقفغعهخحجچ شسیبلاتنمکگ ظطزرذدپوژ')
+add('ur', 'اردو', 'قوعرتےءیہپ اسدفگحجکل زشچطبنمٹڈڑ')
+add('hy', 'Հայերեն', 'էթփձջւևրչճ ասդֆգհյկլխծ զղցվբնմշպ', 'ժռեըտքոիօ՞ ուիյաավհկլ զղցվբնմշպ')
+add('ka', 'ქართული', 'ქწერტყუიოპ ასდფგჰჯკლ ზხცვბნმ', 'ჭღთ შძჩ ჟ')
+add('th', 'ไทย', 'กขคงจฉชซญดตถ ทธนบปผฝพฟภมย รลวศษสหอฮ', 'ะัาำิีึืุู เแโใไ่้๊๋ ์ๆฯฤ')
+add('ja', 'ひらがな', 'あいうえおかきくけこ さしすせそたちつてと なにぬねのはひふへほ', 'まみむめもやゆよらり るれろわをんっゃゅょ がぎぐげござじずぜぞ')
+# InScript layout, shifted by Unicode block; unassigned code points are dropped
+base = ['ौैाीूबहगदजड', 'ोे्िुपरकतचट', 'ंमनवलसय़', 'औऐआईऊभङघधझढ', 'ओएअइउफऱखथछठ', 'ँणऴळशष']
+def script(offset, extra=''):
+    rows = [''.join(chr(ord(c) + offset) for c in r if unicodedata.name(chr(ord(c) + offset), '')) for r in base]
+    rows[2] += extra
+    return ' '.join(rows[:3]), ' '.join(rows[3:])
+for c, n, o, x in [('hi','हिन्दी',0,''), ('mr','मराठी',0,''), ('ne','नेपाली',0,''), ('bn','বাংলা',0x80,'ৎ'), ('as','অসমীয়া',0x80,'ৰৱৎ'), ('pa','ਪੰਜਾਬੀ',0x100,''), ('gu','ગુજરાતી',0x180,''), ('or','ଓଡ଼ିଆ',0x200,''), ('ta','தமிழ்',0x280,''), ('te','తెలుగు',0x300,''), ('kn','ಕನ್ನಡ',0x380,''), ('ml','മലയാളം',0x400,'')]:
+    add(c, n, *script(o, x))
+w('app/src/main/assets/langs.txt', '\n'.join(L))
+for row in L:
+    code = row.split('|')[0]
+    try:
+        url = 'https://raw.githubusercontent.com/hermitdave/FrequencyWords/master/content/2018/%s/%s_50k.txt' % (code, code)
+        raw = urllib.request.urlopen(url, timeout=20).read().decode('utf-8')
+        words = [l.split()[0] for l in raw.splitlines() if l.strip()]
+        words = [x for x in words if all(unicodedata.category(ch)[0] in 'LM' for ch in x)]
+        w('app/src/main/assets/words_%s.txt' % code, '\n'.join(words[:30000]))
+    except Exception:
+        print('No dictionary for', code)
+assert all(len(r.split('|')) in (5, 8) for r in L)
+print(len(L), 'languages')
 print('Ashboard source ready')
