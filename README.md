@@ -18,7 +18,9 @@
 | **Languages** | 82 layouts, including Hindi, Bengali, Assamese, Arabic and Japanese kana |
 | **Editing** | Select, copy, cut, paste and cursor keys |
 | **Emoji** | Categories and recents |
-| **Voice** | Hands over to your phone's voice typing |
+| **Voice** | Built-in voice typing panel with live waveform |
+| **Wallpapers** | 16 original scenes, or your own photo |
+| **Shortcuts** | Text shortcuts and quick maths (type 12*4=) |
 
 ## Install
 1. Open **Releases** and download `Ashboard.apk`.
@@ -27,12 +29,13 @@
 
 ## Gestures
 - Swipe the spacebar to move the cursor
-- Hold the spacebar to switch keyboards
+- Hold the spacebar to switch language
+- Swipe left on delete to remove a word
 - Double-tap Shift for caps lock
 - Hold a letter for its number or symbol
 
 ## Privacy
-Ashboard requests no internet permission. Clipboard history stays in the app's storage, and clips marked sensitive are skipped. Voice typing is handled by your voice input app, under its own privacy policy.
+Ashboard requests no internet permission; the microphone is used for voice typing. Your phone’s speech service turns audio into text and may send it online. Clipboard history stays in app storage.
 
 ## Build
 Every push runs GitHub Actions, which generates the project from `ashboard.py` and publishes the APK. Keep the repository private, because it holds the signing key.
