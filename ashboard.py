@@ -31,6 +31,7 @@ android {
   signingConfigs { debug {
     storeFile file('../../signing.jks'); storePassword 'ashboard'; keyAlias 'ash'; keyPassword 'ashboard'
   } }
+  buildTypes { debug { debuggable false; minifyEnabled true; proguardFiles getDefaultProguardFile('proguard-android-optimize.txt') } }
   compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
   kotlinOptions { jvmTarget = '17' }
 }
@@ -67,44 +68,14 @@ w('app/src/main/res/drawable/ic.xml', '''
 J = 'app/src/main/java/com/akhil/ashboard/'
 w(J+'Art.kt', r'''
 package com.akhil.ashboard
-import android.graphics.*
-import kotlin.math.sin
-
+import android.content.Context
+import android.graphics.BitmapFactory
 object Art {
-  val names = listOf("Meadow", "Lagoon", "Orchard", "Alpine", "Sunrise", "Tide", "Blossom", "Glacier", "Dune", "Reef", "Lantern", "Canyon", "Twilight", "Deep Sea", "Berry", "Night Peak")
-  private val sets = listOf("8ec5fc e0f3ff 7bc67e 2f7d4f", "ffb88c ffe3c4 de6262 7a2f4f", "a18cd1 fbc2eb 6a5acd 2b2266", "0f2027 2c5364 3aa0a0 102a33")
-  fun bitmap(id: Int, w: Int, h: Int): Bitmap {
-    val b = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-    val c = Canvas(b)
-    val col = sets[id / 4].split(" ").map { Color.parseColor("#$it") }
-    val p = Paint(Paint.ANTI_ALIAS_FLAG)
-    p.shader = LinearGradient(0f, 0f, 0f, h.toFloat(), col[0], col[1], Shader.TileMode.CLAMP)
-    c.drawRect(0f, 0f, w.toFloat(), h.toFloat(), p)
-    p.shader = null; p.color = 0xccfff4d6.toInt()
-    c.drawCircle(w * (.2f + .2f * (id % 4)), h * .22f, h * .11f, p)
-    for (layer in 0..2) {
-      p.color = if (layer == 1) col[3] else col[2]
-      p.alpha = 130 + layer * 60
-      val base = h * (.5f + .16f * layer)
-      if (id % 4 == 2) for (i in 0..8) c.drawCircle(w * ((i * 37 + layer * 19) % 100) / 100f, base, h * (.05f + (i % 3) * .06f), p)
-      else {
-        val path = Path(); path.moveTo(0f, h.toFloat())
-        for (x in 0..40) {
-          val u = x / 40f
-          val wave = when (id % 4) {
-            0 -> sin(u * 5 + layer * 2 + id) * .09f
-            1 -> sin(u * 14 + layer) * .035f
-            else -> (Math.abs((u * (3 + layer)) % 1f - .5f) - .25f) * .5f
-          }
-          path.lineTo(u * w, base + wave * h)
-        }
-        path.lineTo(w.toFloat(), h.toFloat()); c.drawPath(path, p)
-      }
-    }
-    return b
-  }
+  const val COUNT = 16
+  fun bitmap(c: Context, id: Int) = runCatching { c.assets.open("photos/$id.jpg").use { BitmapFactory.decodeStream(it) } }.getOrNull()
 }
 ''')
+
 w(J+'Setup.kt', r'''
 package com.akhil.ashboard
 import android.app.*
@@ -202,12 +173,12 @@ class Setup : Activity() {
     }
     card("Your photo", "Pick from Gallery or files") { startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).setType("image/*").addCategory(Intent.CATEGORY_OPENABLE), 1) }
     listOf("Iris", "Lagoon", "Peach", "Midnight", "Cloud").forEachIndexed { i, n -> card(n, "Colour glow") { pick(-1, i) } }
-    Art.names.indices.chunked(2).forEach { pair ->
+    (0 until Art.COUNT).chunked(2).forEach { pair ->
       val row = LinearLayout(this)
       pair.forEach { id ->
         val tile = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(4), 0, dp(4), 0) }
-        tile.addView(ImageView(this).apply { setImageBitmap(Art.bitmap(id, 360, 240)); adjustViewBounds = true; background = shape(-1, 20); clipToOutline = true; setOnClickListener { pick(id, 0) } })
-        tile.addView(text(Art.names[id], 13f, soft))
+        tile.addView(ImageView(this).apply { setImageBitmap(Art.bitmap(this@Setup, id)); adjustViewBounds = true; background = shape(-1, 20); clipToOutline = true; setOnClickListener { pick(id, 0) } })
+        tile.addView(text("Photo ${id + 1}", 13f, soft))
         row.addView(tile, LinearLayout.LayoutParams(0, -2, 1f))
       }
       add(row)
@@ -219,6 +190,32 @@ class Setup : Activity() {
     card("Text shortcuts", "One per line, like omw=On my way") {
       val box = EditText(this).apply { setText(p.getString("shortcuts", "")); minLines = 4 }
       AlertDialog.Builder(this).setTitle("Shortcuts").setView(box).setPositiveButton("Save") { _, _ -> p.edit().putString("shortcuts", box.text.toString()).apply() }.show()
+    }
+    fun cycle(key: String, title: String, names: List<String>) {
+      lateinit var row: LinearLayout
+      row = card(title, names[p.getInt(key, 0)]) {
+        val next = (p.getInt(key, 0) + 1) % names.size
+        p.edit().putInt(key, next).apply()
+        ((row.getChildAt(0) as LinearLayout).getChildAt(1) as TextView).text = names[next]
+      }
+    }
+    cycle("style", "Key style", listOf("Glass", "Solid", "Outline", "Borderless"))
+    cycle("font", "Key font", listOf("Clean", "Serif", "Mono", "Casual"))
+    cycle("onehand", "One-handed mode", listOf("Off", "Left", "Right"))
+    slider("opacity", "Key opacity", 30, 100, 100, "%")
+    slider("letters", "Letter size", 80, 130, 100, "%")
+    slider("gap", "Key spacing", 1, 6, 3, "")
+    card("Shortcut bar", "Choose the buttons above your keys") {
+      val ids = listOf("emoji", "clip", "edit", "mic", "theme", "onehand", "numrow", "incognito", "settings", "hide")
+      val names = arrayOf("Emoji", "Clipboard", "Text editing", "Voice", "Theme", "One-handed", "Number row", "Incognito", "Settings", "Hide")
+      val on = p.getStringSet("tools", setOf("emoji", "clip", "edit", "mic", "theme", "settings", "hide"))!!.toMutableSet()
+      AlertDialog.Builder(this).setTitle("Shortcut bar")
+        .setMultiChoiceItems(names, BooleanArray(ids.size) { ids[it] in on }) { _, i, c -> if (c) on.add(ids[i]) else on.remove(ids[i]) }
+        .setPositiveButton("Save") { _, _ -> p.edit().putStringSet("tools", on).apply() }.show()
+    }
+    card("Comma key", "Tap to pick what sits beside space") {
+      val options = arrayOf(",", "@", "/", "?", "!", "-", "'")
+      AlertDialog.Builder(this).setItems(options) { _, i -> p.edit().putString("comma", options[i]).apply() }.show()
     }
     slider("height", "Keyboard height", 85, 120, 100, "%")
     slider("radius", "Key roundness", 4, 23, 13, "")
@@ -276,7 +273,7 @@ class Ime : InputMethodService() {
   }
   override fun onUpdateSelection(a: Int, b: Int, c: Int, d: Int, e: Int, f: Int) {
     super.onUpdateSelection(a, b, c, d, e, f); caps()
-    board?.suggest(extras().ifEmpty { if (on("suggest") && smart() && word().isNotEmpty()) Words.suggest(word()) else emptyList() })
+    board?.suggest(if (getSharedPreferences("ash", MODE_PRIVATE).getBoolean("incognito", false)) emptyList() else extras().ifEmpty { if (on("suggest") && smart() && word().isNotEmpty()) Words.suggest(word()) else emptyList() })
   }
   private fun caps() {
     val type = currentInputEditorInfo?.inputType ?: return
@@ -333,7 +330,7 @@ class Ime : InputMethodService() {
     val clip = getSystemService(ClipboardManager::class.java).primaryClip
     val secret = clip?.description?.extras?.getBoolean("android.content.extra.IS_SENSITIVE") == true
     val t = if (clip != null && clip.itemCount > 0) clip.getItemAt(0).text?.toString()?.take(2000) else null
-    if (!secret && !t.isNullOrBlank()) {
+    if (!secret && !getSharedPreferences("ash", MODE_PRIVATE).getBoolean("incognito", false) && !t.isNullOrBlank()) {
       val p = getSharedPreferences("ash", MODE_PRIVATE)
       val old = p.getString("clips", "")!!.split('\u0001').filter { it.isNotEmpty() && it != t }
       p.edit().putString("clips", (listOf(t) + old).take(6).joinToString("\u0001")).apply()
@@ -462,7 +459,7 @@ class Board(private val ime: Ime) : View(ime) {
   private fun clips() = prefs.getString("clips", "")!!.split('\u0001').filter { it.isNotEmpty() }
   fun start(m: Int) {
     val file = File(ime.filesDir, "bg.jpg")
-    photo = if (file.exists()) BitmapFactory.decodeFile(file.path, BitmapFactory.Options().apply { inSampleSize = 2 }) else prefs.getInt("wall", -1).takeIf { it >= 0 }?.let { Art.bitmap(it, 720, 500) }
+    photo = if (file.exists()) BitmapFactory.decodeFile(file.path, BitmapFactory.Options().apply { inSampleSize = 2 }) else prefs.getInt("wall", -1).takeIf { it >= 0 }?.let { Art.bitmap(ime, it) }
     d = resources.displayMetrics.density * prefs.getInt("height", 100) / 100f
     Words.load(ime, lang[0]); requestLayout()
     anim = now(); mode = m; theme = prefs.getInt("theme", 0); layoutKeys() }
@@ -472,11 +469,12 @@ class Board(private val ime: Ime) : View(ime) {
   override fun onSizeChanged(w: Int, h: Int, ow: Int, oh: Int) = layoutKeys()
 
   private fun row(y: Float, items: List<String>, weights: List<Float>, inset: Float = 0f, hints: String = "") {
+    val gap = prefs.getInt("gap", 3) * d
     val unit = (width - 6 * d - 2 * inset) / weights.sum()
     var x = 3 * d + inset
     items.forEachIndexed { i, c ->
       val cw = unit * weights[i]
-      keys.add(Key(c, RectF(x + 2.5f * d, y + 4 * d, x + cw - 2.5f * d, y + 50 * d), hints.getOrNull(i)?.toString() ?: ""))
+      keys.add(Key(c, RectF(x + gap, y + 4 * d, x + cw - gap, y + 50 * d), hints.getOrNull(i)?.toString() ?: ""))
       x += cw
     }
   }
@@ -487,7 +485,7 @@ class Board(private val ime: Ime) : View(ime) {
     if (width == 0) return
     keys.clear()
     val h = 54 * d; val y = 48 * d + extra
-    val bar = if (mode == 3) tabs.map { "tab:$it" } else if (mode == 0 && sugs.isNotEmpty()) sugs.map { "sug:$it" } else listOf("emoji", "clip", "edit", "mic", "theme", "settings", "hide")
+    val bar = if (mode == 3) tabs.map { "tab:$it" } else if (mode == 0 && sugs.isNotEmpty()) sugs.map { "sug:$it" } else listOf("emoji", "clip", "edit", "mic", "theme", "onehand", "numrow", "incognito", "settings", "hide").filter { it in prefs.getStringSet("tools", setOf("emoji", "clip", "edit", "mic", "theme", "settings", "hide"))!! }.ifEmpty { listOf("settings") }
     val bw = width.toFloat() / bar.size
     bar.forEachIndexed { i, c -> keys.add(Key(c, RectF(i * bw, 0f, (i + 1) * bw, 46 * d))) }
     if (extra > 0 && mode < 3) chars(48 * d, "1234567890")
@@ -524,7 +522,12 @@ class Board(private val ime: Ime) : View(ime) {
       val third = when (mode) { 0 -> lang.getOrElse(if (shift > 0 && lang.size >= 8) 7 else 4) { lang[4] }; 1 -> "*\"':;!?"; else -> "%©®™✓[]" }
       val first = when (mode) { 0 -> "shift"; 1 -> "more"; else -> "sym" }
       row(y + 2 * h, listOf(first) + third.map { it.toString() } + "del", listOf(1.5f) + List(third.length) { 1f } + 1.5f)
-      row(y + 3 * h, listOf(if (mode == 0) "sym" else "abc", ",", "emoji", " ", ".", "enter"), listOf(1.5f, 1f, 1f, 4.5f, 1f, 1.5f))
+      row(y + 3 * h, listOf(if (mode == 0) "sym" else "abc", prefs.getString("comma", ",")!!, "emoji", " ", ".", "enter"), listOf(1.5f, 1f, 1f, 4.5f, 1f, 1.5f))
+    }
+    val side = prefs.getInt("onehand", 0)
+    if (side > 0 && mode < 3) keys.filter { it.r.top > 0 }.forEach {
+      val off = if (side == 2) width * .18f else 0f
+      it.r.left = off + it.r.left * .82f; it.r.right = off + it.r.right * .82f
     }
     invalidate()
   }
@@ -545,11 +548,18 @@ class Board(private val ime: Ime) : View(ime) {
     val b = RectF(0f, 0f, r.width(), r.height())
     p.style = Paint.Style.FILL; p.color = Color.WHITE
     p.shader = LinearGradient(0f, 0f, 0f, b.height(), if (light) 0xe6ffffff.toInt() else 0x38ffffff, if (light) 0x99ffffff.toInt() else 0x12ffffff, Shader.TileMode.CLAMP)
+    val style = prefs.getInt("style", 0)
     if (on) { p.shader = null; p.color = Color.parseColor(t.accent) }
-    c.drawRoundRect(b, radius, radius, p)
+    else {
+      if (style == 1) { p.shader = null; p.color = if (light) Color.WHITE else 0xff2c2e3f.toInt() }
+      p.alpha = prefs.getInt("opacity", 100) * 255 / 100
+    }
+    if (on || style < 2) c.drawRoundRect(b, radius, radius, p)
+    if (on || style == 0 || style == 2) {
     p.style = Paint.Style.STROKE; p.strokeWidth = d; p.color = Color.WHITE
     p.shader = LinearGradient(0f, 0f, b.width() * .4f, b.height(), 0x90ffffff.toInt(), 0x0cffffff, Shader.TileMode.CLAMP)
     c.drawRoundRect(b, radius, radius, p)
+    }
     p.shader = null; p.style = Paint.Style.FILL; c.restore()
   }
 
@@ -578,6 +588,7 @@ class Board(private val ime: Ime) : View(ime) {
       }
     }
     p.shader = null; p.alpha = 255; p.textAlign = Paint.Align.CENTER
+    p.typeface = Typeface.create(listOf("sans-serif", "serif", "monospace", "casual")[prefs.getInt("font", 0)], Typeface.NORMAL)
     val e = ease(anim, 260f)
     c.saveLayerAlpha(0f, 0f, w, h, (255 * e).toInt())
     c.translate(0f, (1 - e) * 18 * d)
@@ -619,7 +630,7 @@ class Board(private val ime: Ime) : View(ime) {
       }
       if (label != null) {
         p.color = if (toolbar && tabs.indexOf(label) == tab) accent else text
-        p.textSize = (if (toolbar || k.code.startsWith("clip:")) 13 else if (label.length > 1) 14 else 23) * d
+        p.textSize = (if (toolbar || k.code.startsWith("clip:")) 13 else if (label.length > 1) 14 else 23) * d * (if (toolbar) 1f else prefs.getInt("letters", 100) / 100f)
         val fit = p.breakText(label, true, r.width() - 10 * d, null)
         if (fit < label.length) label = label.take(maxOf(0, fit - 1)) + "…"
         if (k.code == " ") p.alpha = 120
@@ -668,6 +679,9 @@ class Board(private val ime: Ime) : View(ime) {
       "theme" -> { path.addCircle(12f, 12f, 10f, Path.Direction.CW); line(12, 2, 12, 22); line(12, 7, 20, 7); line(12, 12, 22, 12); line(12, 17, 20, 17) }
       "globe" -> { path.addCircle(12f, 12f, 10f, Path.Direction.CW); path.addOval(7f, 2f, 17f, 22f, Path.Direction.CW); line(2, 12, 22, 12) }
       "edit" -> { line(9, 3, 15, 3); line(12, 3, 12, 21); line(9, 21, 15, 21); line(6, 8, 2, 12, 6, 16); line(18, 8, 22, 12, 18, 16) }
+      "onehand" -> { line(3, 4, 3, 20); line(8, 12, 20, 12); line(12, 8, 8, 12, 12, 16) }
+      "numrow" -> { line(5, 8, 8, 5, 8, 19); line(13, 7, 16, 5, 19, 7, 19, 10, 13, 19, 20, 19) }
+      "incognito" -> { line(3, 11, 21, 11); line(6, 11, 8, 4, 16, 4, 18, 11); path.addCircle(7f, 17f, 3f, Path.Direction.CW); path.addCircle(17f, 17f, 3f, Path.Direction.CW) }
       "mic" -> { path.addRoundRect(9f, 2f, 15f, 14f, 3f, 3f, Path.Direction.CW); path.addArc(5f, 4f, 19f, 18f, 0f, 180f); line(12, 18, 12, 22) }
       "clip" -> { path.addRoundRect(5f, 4f, 19f, 22f, 2f, 2f, Path.Direction.CW); line(9, 4, 9, 2, 15, 2, 15, 4); line(9, 11, 15, 11); line(9, 16, 15, 16) }
       "left" -> line(15, 5, 8, 12, 15, 19)
@@ -752,7 +766,7 @@ class Board(private val ime: Ime) : View(ime) {
         list().getOrNull(n)?.let { em ->
           ime.type(em); feedback()
           val old = prefs.getString("recent", "")!!.split(" ").filter { it.isNotEmpty() && it != em }
-          prefs.edit().putString("recent", (listOf(em) + old).take(32).joinToString(" ")).apply()
+          if (!prefs.getBoolean("incognito", false)) prefs.edit().putString("recent", (listOf(em) + old).take(32).joinToString(" ")).apply()
         }
       }
     }
@@ -770,6 +784,13 @@ class Board(private val ime: Ime) : View(ime) {
     when (code) {
       "emoji" -> go(3)
       "edit" -> go(5)
+      "onehand" -> { prefs.edit().putInt("onehand", (prefs.getInt("onehand", 0) + 1) % 3).apply(); layoutKeys() }
+      "numrow" -> { prefs.edit().putBoolean("numrow", !prefs.getBoolean("numrow", false)).apply(); requestLayout(); layoutKeys() }
+      "incognito" -> {
+        val on = !prefs.getBoolean("incognito", false)
+        prefs.edit().putBoolean("incognito", on).apply()
+        android.widget.Toast.makeText(ime, if (on) "Incognito on" else "Incognito off", android.widget.Toast.LENGTH_SHORT).show()
+      }
       "globe" -> nextLang()
       "abc" -> go(0)
       "sym" -> go(1)
@@ -902,9 +923,21 @@ for row in L:
         raw = urllib.request.urlopen(url, timeout=20).read().decode('utf-8')
         words = [l.split()[0] for l in raw.splitlines() if l.strip()]
         words = [x for x in words if all(unicodedata.category(ch)[0] in 'LM' for ch in x)]
-        w('app/src/main/assets/words_%s.txt' % code, '\n'.join(words[:30000]))
+        w('app/src/main/assets/words_%s.txt' % code, '\n'.join(words[:15000]))
     except Exception:
         print('No dictionary for', code)
 assert all(len(r.split('|')) in (5, 8) for r in L)
 print(len(L), 'languages')
+os.makedirs('app-src/app/src/main/assets/photos', exist_ok=True)
+got = 0
+for pid in [10, 11, 13, 15, 16, 17, 18, 19, 28, 29, 37, 41, 49, 54, 57, 62, 76, 110, 119, 128, 134, 143]:
+    if got == 16: break
+    try:
+        req = urllib.request.Request('https://picsum.photos/id/%d/720/480.jpg' % pid, headers={'User-Agent': 'ashboard-build'})
+        data = urllib.request.urlopen(req, timeout=30).read()
+        open('app-src/app/src/main/assets/photos/%d.jpg' % got, 'wb').write(data)
+        got += 1
+    except Exception as err:
+        print('Photo skipped', pid, err)
+print(got, 'photos')
 print('Ashboard source ready')
