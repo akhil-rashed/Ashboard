@@ -37,6 +37,8 @@ android {
 ''')
 w('app/src/main/AndroidManifest.xml', '''
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+  <uses-permission android:name="android.permission.RECORD_AUDIO"/>
+  <queries><intent><action android:name="android.speech.RecognitionService"/></intent></queries>
   <application android:label="Ashboard" android:icon="@drawable/ic">
     <activity android:name=".Setup" android:exported="true" android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
       <intent-filter>
@@ -63,82 +65,192 @@ w('app/src/main/res/drawable/ic.xml', '''
 ''')
 
 J = 'app/src/main/java/com/akhil/ashboard/'
+w(J+'Art.kt', r'''
+package com.akhil.ashboard
+import android.graphics.*
+import kotlin.math.sin
+
+object Art {
+  val names = listOf("Meadow", "Lagoon", "Orchard", "Alpine", "Sunrise", "Tide", "Blossom", "Glacier", "Dune", "Reef", "Lantern", "Canyon", "Twilight", "Deep Sea", "Berry", "Night Peak")
+  private val sets = listOf("8ec5fc e0f3ff 7bc67e 2f7d4f", "ffb88c ffe3c4 de6262 7a2f4f", "a18cd1 fbc2eb 6a5acd 2b2266", "0f2027 2c5364 3aa0a0 102a33")
+  fun bitmap(id: Int, w: Int, h: Int): Bitmap {
+    val b = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+    val c = Canvas(b)
+    val col = sets[id / 4].split(" ").map { Color.parseColor("#$it") }
+    val p = Paint(Paint.ANTI_ALIAS_FLAG)
+    p.shader = LinearGradient(0f, 0f, 0f, h.toFloat(), col[0], col[1], Shader.TileMode.CLAMP)
+    c.drawRect(0f, 0f, w.toFloat(), h.toFloat(), p)
+    p.shader = null; p.color = 0xccfff4d6.toInt()
+    c.drawCircle(w * (.2f + .2f * (id % 4)), h * .22f, h * .11f, p)
+    for (layer in 0..2) {
+      p.color = if (layer == 1) col[3] else col[2]
+      p.alpha = 130 + layer * 60
+      val base = h * (.5f + .16f * layer)
+      if (id % 4 == 2) for (i in 0..8) c.drawCircle(w * ((i * 37 + layer * 19) % 100) / 100f, base, h * (.05f + (i % 3) * .06f), p)
+      else {
+        val path = Path(); path.moveTo(0f, h.toFloat())
+        for (x in 0..40) {
+          val u = x / 40f
+          val wave = when (id % 4) {
+            0 -> sin(u * 5 + layer * 2 + id) * .09f
+            1 -> sin(u * 14 + layer) * .035f
+            else -> (Math.abs((u * (3 + layer)) % 1f - .5f) - .25f) * .5f
+          }
+          path.lineTo(u * w, base + wave * h)
+        }
+        path.lineTo(w.toFloat(), h.toFloat()); c.drawPath(path, p)
+      }
+    }
+    return b
+  }
+}
+''')
 w(J+'Setup.kt', r'''
 package com.akhil.ashboard
-import android.app.Activity
+import android.app.*
 import android.content.Intent
+import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.provider.Settings
+import android.view.*
 import android.view.inputmethod.InputMethodManager
 import android.widget.*
 import java.io.File
 
 class Setup : Activity() {
-  private fun card() = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(0x40ffffff, 0x14ffffff)).apply { cornerRadius = 60f; setStroke(2, 0x55ffffff) }
+  private val ink = 0xff1c1b22.toInt()
+  private val soft = 0xff77747f.toInt()
+  private val accent = 0xff5b5bd6.toInt()
+  private val p by lazy { getSharedPreferences("ash", MODE_PRIVATE) }
+  private lateinit var page: LinearLayout
+  private lateinit var scroll: ScrollView
+  private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+  private fun shape(color: Int, r: Int) = GradientDrawable().apply { setColor(color); cornerRadius = dp(r).toFloat() }
+  private fun text(t: String, size: Float, color: Int = ink, bold: Boolean = false) = TextView(this).apply {
+    text = t; textSize = size; setTextColor(color); if (bold) typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+  }
+  private fun add(v: View, gap: Int = 12) {
+    page.addView(v, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(gap) })
+    v.alpha = 0f; v.translationY = dp(24).toFloat()
+    v.animate().alpha(1f).translationY(0f).setStartDelay(page.childCount * 35L).setDuration(380).start()
+  }
+  private fun card(title: String, sub: String, tap: (() -> Unit)? = null): LinearLayout {
+    val row = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; background = shape(-1, 22); setPadding(dp(20), dp(16), dp(16), dp(16)); elevation = dp(2).toFloat() }
+    val words = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; addView(text(title, 16f, ink, true)); addView(text(sub, 13f, soft)) }
+    row.addView(words, LinearLayout.LayoutParams(0, -2, 1f))
+    if (tap != null) {
+      row.addView(text("›", 24f, accent))
+      row.setOnClickListener { row.animate().scaleX(.96f).scaleY(.96f).setDuration(90).withEndAction { row.animate().scaleX(1f).scaleY(1f).start(); tap() }.start() }
+    }
+    add(row); return row
+  }
+  private fun toggle(key: String, title: String, sub: String, def: Boolean = true) {
+    val sw = Switch(this).apply { isChecked = p.getBoolean(key, def); setOnCheckedChangeListener { _, on -> p.edit().putBoolean(key, on).apply() } }
+    card(title, sub).addView(sw)
+  }
+  private fun slider(key: String, title: String, min: Int, max: Int, def: Int, unit: String) {
+    val label = text("$title  ${p.getInt(key, def)}$unit", 15f, ink, true)
+    val bar = SeekBar(this).apply {
+      this.max = max - min; progress = p.getInt(key, def) - min
+      setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+        override fun onProgressChanged(s: SeekBar, v: Int, user: Boolean) { p.edit().putInt(key, v + min).apply(); label.text = "$title  ${v + min}$unit" }
+        override fun onStartTrackingTouch(s: SeekBar) {}
+        override fun onStopTrackingTouch(s: SeekBar) {}
+      })
+    }
+    add(LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; background = shape(-1, 22); setPadding(dp(20), dp(16), dp(20), dp(16)); addView(label); addView(bar) })
+  }
   override fun onCreate(b: Bundle?) {
     super.onCreate(b)
-    val p = getSharedPreferences("ash", MODE_PRIVATE)
-    val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(56, 140, 56, 56) }
-    fun add(v: android.view.View) {
-      box.addView(v, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = 28 })
-      v.alpha = 0f; v.translationY = 60f
-      v.animate().alpha(1f).translationY(0f).setStartDelay(box.childCount * 60L).setDuration(420).start()
+    page = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(48), dp(20), dp(24)) }
+    scroll = ScrollView(this).apply { addView(page); isVerticalScrollBarEnabled = false }
+    val nav = LinearLayout(this).apply { background = shape(-1, 30); setPadding(dp(6), dp(6), dp(6), dp(6)); elevation = dp(10).toFloat() }
+    val tabs = listOf("Home", "Themes", "Settings").map { text(it, 14f, soft, true).apply { gravity = Gravity.CENTER; setPadding(0, dp(14), 0, dp(14)) } }
+    fun show(i: Int) {
+      tabs.forEachIndexed { n, t -> t.setTextColor(if (n == i) -1 else soft); t.background = if (n == i) shape(accent, 24) else null }
+      page.removeAllViews(); scroll.scrollTo(0, 0)
+      when (i) { 0 -> home(); 1 -> themes(); else -> settings() }
     }
-    fun label(t: String, size: Float) = add(TextView(this).apply { text = t; textSize = size; setTextColor(-1) })
-    fun button(t: String, f: (Button) -> Unit) = add(Button(this).also { v ->
-      v.text = t; v.isAllCaps = false; v.textSize = 16f; v.setTextColor(-1); v.background = card(); v.stateListAnimator = null
-      v.setPadding(40, 44, 40, 44)
-      v.setOnClickListener { v.animate().scaleX(.95f).scaleY(.95f).setDuration(80).withEndAction { v.animate().scaleX(1f).scaleY(1f).start(); f(v) }.start() }
+    tabs.forEachIndexed { i, t -> nav.addView(t, LinearLayout.LayoutParams(0, -2, 1f)); t.setOnClickListener { show(i) } }
+    setContentView(LinearLayout(this).apply {
+      orientation = LinearLayout.VERTICAL; setBackgroundColor(0xfff4f3f8.toInt())
+      addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
+      addView(nav, LinearLayout.LayoutParams(-1, -2).apply { setMargins(dp(16), 0, dp(16), dp(16)) })
     })
-    label("Ashboard", 40f)
-    label("Soft glass. Smooth typing.", 15f)
-    button("1  Enable Ashboard") { startActivity(Intent(Settings.ACTION_INPUT_METHOD_SETTINGS)) }
-    button("2  Switch keyboard") { getSystemService(InputMethodManager::class.java).showInputMethodPicker() }
-    label("Languages", 20f)
-    button("Choose languages") {
-      val all = assets.open("langs.txt").bufferedReader().readLines().map { it.split("|") }
-      val on = p.getStringSet("langs", setOf("en", "hi", "bn", "as"))!!.toMutableSet()
-      android.app.AlertDialog.Builder(this).setTitle("Languages")
-        .setMultiChoiceItems(all.map { it[1] }.toTypedArray(), BooleanArray(all.size) { all[it][0] in on }) { _, i, c -> if (c) on.add(all[i][0]) else on.remove(all[i][0]) }
-        .setPositiveButton("Save") { _, _ -> p.edit().putStringSet("langs", on).apply() }.show()
+    window.statusBarColor = 0xfff4f3f8.toInt()
+    window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
+    show(0)
+    if (intent.hasExtra("mic")) mic()
+  }
+  private fun mic() = requestPermissions(arrayOf(android.Manifest.permission.RECORD_AUDIO), 2)
+  private fun home() {
+    add(ImageView(this).apply { setImageResource(R.drawable.ic) ; adjustViewBounds = true; maxHeight = dp(84); scaleType = ImageView.ScaleType.FIT_START })
+    add(text("Ashboard", 36f, ink, true), 2)
+    add(text("Make typing feel like yours.", 16f, soft), 24)
+    card("Turn it on", "Enable Ashboard in system settings") { startActivity(Intent(Settings.ACTION_INPUT_METHOD_SETTINGS)) }
+    card("Make it your keyboard", "Switch from your current one") { getSystemService(InputMethodManager::class.java).showInputMethodPicker() }
+    card("Voice typing", "Allow the microphone") { mic() }
+    add(EditText(this).apply { hint = "Try your keyboard here"; background = shape(-1, 22); setPadding(dp(20), dp(18), dp(20), dp(18)); setTextColor(ink); setHintTextColor(soft) })
+  }
+  private fun themes() {
+    add(text("Themes", 30f, ink, true))
+    fun pick(wall: Int, theme: Int) {
+      File(filesDir, "bg.jpg").delete()
+      p.edit().putInt("wall", wall).putInt("theme", theme).apply()
+      Toast.makeText(this, "Applied", Toast.LENGTH_SHORT).show()
     }
-    fun choice(key: String, title: String, names: List<String>, values: List<Int>, def: Int) {
-      fun text() = title + "  •  " + names[values.indexOf(p.getInt(key, def)).coerceAtLeast(0)]
-      button(text()) { p.edit().putInt(key, values[(values.indexOf(p.getInt(key, def)) + 1) % values.size]).apply(); it.text = text() }
+    card("Your photo", "Pick from Gallery or files") { startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).setType("image/*").addCategory(Intent.CATEGORY_OPENABLE), 1) }
+    listOf("Iris", "Lagoon", "Peach", "Midnight", "Cloud").forEachIndexed { i, n -> card(n, "Colour glow") { pick(-1, i) } }
+    Art.names.indices.chunked(2).forEach { pair ->
+      val row = LinearLayout(this)
+      pair.forEach { id ->
+        val tile = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(4), 0, dp(4), 0) }
+        tile.addView(ImageView(this).apply { setImageBitmap(Art.bitmap(id, 360, 240)); adjustViewBounds = true; background = shape(-1, 20); clipToOutline = true; setOnClickListener { pick(id, 0) } })
+        tile.addView(text(Art.names[id], 13f, soft))
+        row.addView(tile, LinearLayout.LayoutParams(0, -2, 1f))
+      }
+      add(row)
     }
-    label("Look and feel", 20f)
-    choice("theme", "Theme", listOf("Iris", "Lagoon", "Peach", "Midnight", "Cloud"), listOf(0, 1, 2, 3, 4), 0)
-    choice("effect", "Touch effect", listOf("None", "Ripple", "Sparkle"), listOf(0, 1, 2), 1)
-    choice("height", "Keyboard height", listOf("Short", "Normal", "Tall", "Extra tall"), listOf(88, 100, 110, 118), 100)
-    choice("radius", "Key shape", listOf("Square", "Soft", "Round"), listOf(5, 13, 23), 13)
-    choice("hold", "Long press", listOf("Fast", "Normal", "Slow"), listOf(220, 350, 550), 350)
-    button("Choose photo background") { startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).setType("image/*").addCategory(Intent.CATEGORY_OPENABLE), 1) }
-    button("Remove photo") { File(filesDir, "bg.jpg").delete(); Toast.makeText(this, "Removed", Toast.LENGTH_SHORT).show() }
-    fun toggle(key: String, name: String, def: Boolean) {
-      fun text() = name + if (p.getBoolean(key, def)) "  •  On" else "  •  Off"
-      button(text()) { p.edit().putBoolean(key, !p.getBoolean(key, def)).apply(); it.text = text() }
+  }
+  private fun settings() {
+    add(text("Settings", 30f, ink, true))
+    card("Languages", "Hold the spacebar to switch") { languages() }
+    card("Text shortcuts", "One per line, like omw=On my way") {
+      val box = EditText(this).apply { setText(p.getString("shortcuts", "")); minLines = 4 }
+      AlertDialog.Builder(this).setTitle("Shortcuts").setView(box).setPositiveButton("Save") { _, _ -> p.edit().putString("shortcuts", box.text.toString()).apply() }.show()
     }
-    label("Typing", 20f)
-    toggle("numrow", "Number row", false)
-    toggle("popup", "Key pop-up", true)
-    toggle("swipe", "Swipe typing", true)
-    toggle("suggest", "Suggestions", true)
-    toggle("caps", "Auto-capitalise", true)
-    toggle("period", "Double space for full stop", true)
-    toggle("vibe", "Vibration", true)
-    toggle("sound", "Key sound", false)
-    toggle("auto", "Autocorrect", true)
-    add(EditText(this).apply { hint = "Type here to test"; setTextColor(-1); setHintTextColor(0x99ffffff.toInt()); background = card(); setPadding(44, 40, 44, 40) })
-    setContentView(ScrollView(this).apply {
-      background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(0xff2a2158.toInt(), 0xff0d0e1c.toInt(), 0xff3b1f3d.toInt()))
-      isFillViewport = true; addView(box)
-    })
+    slider("height", "Keyboard height", 85, 120, 100, "%")
+    slider("radius", "Key roundness", 4, 23, 13, "")
+    slider("hold", "Long press delay", 200, 600, 350, " ms")
+    val fxNames = listOf("Off", "Ripple", "Sparkle", "Confetti")
+    lateinit var fxCard: LinearLayout
+    fxCard = card("Touch effect", fxNames[p.getInt("effect", 1)]) {
+      val next = (p.getInt("effect", 1) + 1) % 4
+      p.edit().putInt("effect", next).apply()
+      ((fxCard.getChildAt(0) as LinearLayout).getChildAt(1) as TextView).text = fxNames[next]
+    }
+    toggle("numrow", "Number row", "Digits above the letters", false)
+    toggle("popup", "Key pop-up", "Preview the letter you press")
+    toggle("swipe", "Swipe typing", "Glide across letters")
+    toggle("suggest", "Suggestions", "Words and quick maths")
+    toggle("auto", "Autocorrect", "Backspace undoes a fix")
+    toggle("caps", "Auto-capitalise", "Start sentences with capitals")
+    toggle("period", "Double-space full stop", "Tap space twice")
+    toggle("vibe", "Vibration", "A light tap on each key")
+    toggle("sound", "Key sound", "System key click", false)
+  }
+  private fun languages() {
+    val all = assets.open("langs.txt").bufferedReader().readLines().map { it.split("|") }
+    val on = p.getStringSet("langs", setOf("en", "hi", "bn", "as"))!!.toMutableSet()
+    AlertDialog.Builder(this).setTitle("Languages")
+      .setMultiChoiceItems(all.map { it[1] }.toTypedArray(), BooleanArray(all.size) { all[it][0] in on }) { _, i, c -> if (c) on.add(all[i][0]) else on.remove(all[i][0]) }
+      .setPositiveButton("Save") { _, _ -> p.edit().putStringSet("langs", on).apply() }.show()
   }
   override fun onActivityResult(req: Int, res: Int, data: Intent?) {
     val uri = data?.data ?: return
     contentResolver.openInputStream(uri)?.use { input -> File(filesDir, "bg.jpg").outputStream().use { input.copyTo(it) } }
-    Toast.makeText(this, "Background saved", Toast.LENGTH_SHORT).show()
+    Toast.makeText(this, "Photo applied", Toast.LENGTH_SHORT).show()
   }
 }
 ''')
@@ -164,7 +276,7 @@ class Ime : InputMethodService() {
   }
   override fun onUpdateSelection(a: Int, b: Int, c: Int, d: Int, e: Int, f: Int) {
     super.onUpdateSelection(a, b, c, d, e, f); caps()
-    board?.suggest(if (on("suggest") && smart() && word().isNotEmpty()) Words.suggest(word()) else emptyList())
+    board?.suggest(extras().ifEmpty { if (on("suggest") && smart() && word().isNotEmpty()) Words.suggest(word()) else emptyList() })
   }
   private fun caps() {
     val type = currentInputEditorInfo?.inputType ?: return
@@ -229,11 +341,49 @@ class Ime : InputMethodService() {
   }
   override fun onCreate() { super.onCreate(); getSystemService(ClipboardManager::class.java).addPrimaryClipChangedListener(saver) }
   override fun onDestroy() { getSystemService(ClipboardManager::class.java).removePrimaryClipChangedListener(saver); super.onDestroy() }
+  private var ear: android.speech.SpeechRecognizer? = null
+  fun stopVoice() { ear?.destroy(); ear = null }
   fun voice() {
-    val imm = getSystemService(android.view.inputmethod.InputMethodManager::class.java)
-    val v = imm.enabledInputMethodList.firstOrNull { m -> (0 until m.subtypeCount).any { m.getSubtypeAt(it).mode == "voice" } }
-    if (v != null && android.os.Build.VERSION.SDK_INT >= 28) switchInputMethod(v.id)
-    else android.widget.Toast.makeText(this, "Enable Google voice typing first", android.widget.Toast.LENGTH_SHORT).show()
+    if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != 0) {
+      startActivity(android.content.Intent(this, Setup::class.java).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK).putExtra("mic", true)); return
+    }
+    if (!android.speech.SpeechRecognizer.isRecognitionAvailable(this)) { board?.hear("No speech service on this phone", 0f); return }
+    stopVoice(); board?.listen()
+    ear = android.speech.SpeechRecognizer.createSpeechRecognizer(this).apply {
+      setRecognitionListener(object : android.speech.RecognitionListener {
+        private fun first(b: android.os.Bundle?) = b?.getStringArrayList(android.speech.SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull() ?: ""
+        override fun onResults(r: android.os.Bundle?) { val t = first(r); if (t.isNotEmpty()) type("$t "); board?.hear("Tap the mic to speak again", 0f) }
+        override fun onPartialResults(r: android.os.Bundle?) { board?.hear(first(r), null) }
+        override fun onRmsChanged(v: Float) { board?.hear(null, (v / 10f).coerceIn(0f, 1f)) }
+        override fun onError(e: Int) { board?.hear("Didn't catch that. Tap the mic", 0f) }
+        override fun onReadyForSpeech(b: android.os.Bundle?) {}
+        override fun onBeginningOfSpeech() {}
+        override fun onBufferReceived(b: ByteArray?) {}
+        override fun onEndOfSpeech() {}
+        override fun onEvent(t: Int, b: android.os.Bundle?) {}
+      })
+      startListening(android.content.Intent(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+        .putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE_MODEL, "free_form")
+        .putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE, getSharedPreferences("ash", MODE_PRIVATE).getString("lang", "en"))
+        .putExtra(android.speech.RecognizerIntent.EXTRA_PARTIAL_RESULTS, true))
+    }
+  }
+  override fun onFinishInputView(finishing: Boolean) { stopVoice(); super.onFinishInputView(finishing) }
+  fun deleteWord() {
+    val t = before(48)
+    val n = t.length - t.trimEnd().dropLastWhile { !it.isWhitespace() }.length
+    if (n > 0) currentInputConnection?.deleteSurroundingText(n, 0)
+  }
+  private fun extras(): List<String> {
+    if (!smart()) return emptyList()
+    Regex("(\\d+(?:\\.\\d+)?)([-+*/×÷])(\\d+(?:\\.\\d+)?)=$").find(before(40))?.let { m ->
+      val (a, op, b) = m.destructured
+      val x = a.toDouble(); val y = b.toDouble()
+      val r = when (op) { "+" -> x + y; "-" -> x - y; "*", "×" -> x * y; else -> x / y }
+      return listOf(r.toString().removeSuffix(".0"))
+    }
+    val lines = getSharedPreferences("ash", MODE_PRIVATE).getString("shortcuts", "")!!.lines()
+    return lines.filter { it.contains("=") && it.substringBefore("=") == word() }.map { it.substringAfter("=") }
   }
   fun hide() = requestHideSelf(0)
 }
@@ -279,6 +429,10 @@ class Board(private val ime: Ime) : View(ime) {
   private var scroll = 0f
   private var tab = 1
   private var lastShift = 0L
+  private var heard = ""
+  private var level = 0f
+  fun listen() { heard = "Listening…"; go(6) }
+  fun hear(t: String?, v: Float?) { if (t != null) heard = t; if (v != null) level = v; invalidate() }
   private val langs = ime.assets.open("langs.txt").bufferedReader().readLines().map { it.split("|") }
   private val fx = mutableListOf<Triple<Float, Float, Long>>()
   private val lang get() = langs.firstOrNull { it[0] == prefs.getString("lang", "en") } ?: langs[0]
@@ -308,7 +462,7 @@ class Board(private val ime: Ime) : View(ime) {
   private fun clips() = prefs.getString("clips", "")!!.split('\u0001').filter { it.isNotEmpty() }
   fun start(m: Int) {
     val file = File(ime.filesDir, "bg.jpg")
-    photo = if (file.exists()) BitmapFactory.decodeFile(file.path, BitmapFactory.Options().apply { inSampleSize = 2 }) else null
+    photo = if (file.exists()) BitmapFactory.decodeFile(file.path, BitmapFactory.Options().apply { inSampleSize = 2 }) else prefs.getInt("wall", -1).takeIf { it >= 0 }?.let { Art.bitmap(it, 720, 500) }
     d = resources.displayMetrics.density * prefs.getInt("height", 100) / 100f
     Words.load(ime, lang[0]); requestLayout()
     anim = now(); mode = m; theme = prefs.getInt("theme", 0); layoutKeys() }
@@ -337,7 +491,9 @@ class Board(private val ime: Ime) : View(ime) {
     val bw = width.toFloat() / bar.size
     bar.forEachIndexed { i, c -> keys.add(Key(c, RectF(i * bw, 0f, (i + 1) * bw, 46 * d))) }
     if (extra > 0 && mode < 3) chars(48 * d, "1234567890")
-    if (mode == 5) {
+    if (mode == 6) {
+      row(y + 3 * h, listOf("abc", "mic", "del"), listOf(2f, 6f, 2f))
+    } else if (mode == 5) {
       listOf("Select all", "Copy", "Cut", "Paste", "Home", "↑", "End", "←", "↓", "→").forEachIndexed { i, n ->
         val col = if (i < 4) i else (i - 4) % 3
         val cw = width / (if (i < 4) 4f else 3f)
@@ -368,7 +524,7 @@ class Board(private val ime: Ime) : View(ime) {
       val third = when (mode) { 0 -> lang.getOrElse(if (shift > 0 && lang.size >= 8) 7 else 4) { lang[4] }; 1 -> "*\"':;!?"; else -> "%©®™✓[]" }
       val first = when (mode) { 0 -> "shift"; 1 -> "more"; else -> "sym" }
       row(y + 2 * h, listOf(first) + third.map { it.toString() } + "del", listOf(1.5f) + List(third.length) { 1f } + 1.5f)
-      row(y + 3 * h, listOf(if (mode == 0) "sym" else "abc", ",", "emoji", "globe", " ", ".", "enter"), listOf(1.5f, 1f, 1f, 1f, 3.5f, 1f, 1.5f))
+      row(y + 3 * h, listOf(if (mode == 0) "sym" else "abc", ",", "emoji", " ", ".", "enter"), listOf(1.5f, 1f, 1f, 4.5f, 1f, 1.5f))
     }
     invalidate()
   }
@@ -398,7 +554,7 @@ class Board(private val ime: Ime) : View(ime) {
   }
 
   override fun onDraw(c: Canvas) {
-    val t = themes[theme]
+    val t = if (photo != null) themes[0] else themes[theme]
     val text = Color.parseColor(t.text); val accent = Color.parseColor(t.accent)
     val w = width.toFloat(); val h = height.toFloat()
     p.style = Paint.Style.FILL; p.color = Color.WHITE
@@ -432,6 +588,15 @@ class Board(private val ime: Ime) : View(ime) {
       list().forEachIndexed { i, em -> c.drawText(em, (i % 8 + .5f) * cell, 48 * d + (i / 8) * cell - scroll + cell * .7f, p) }
       c.restore()
     }
+    if (mode == 6) {
+      p.color = accent
+      for (i in 0..20) {
+        val tall = d * (6 + level * 54 * (.4f + .6f * Math.abs(sin(now() / 160.0 + i * .7)).toFloat()))
+        val x = w / 2 + (i - 10) * 12 * d
+        c.drawRoundRect(x - 3 * d, 105 * d - tall / 2, x + 3 * d, 105 * d + tall / 2, 3 * d, 3 * d, p)
+      }
+      p.color = text; p.textSize = 15 * d; c.drawText(heard.takeLast(40), w / 2, 175 * d, p)
+    }
     if (mode == 4 && clips().isEmpty()) { p.color = text; p.textSize = 14 * d; c.drawText("Copy something and it appears here", w / 2, 128 * d, p) }
     for (k in keys) {
       val r = k.r
@@ -446,7 +611,7 @@ class Board(private val ime: Ime) : View(ime) {
         k.code == "sym" -> "?123"
         k.code == "abc" -> "ABC"
         k.code == "more" -> "=\\<"
-        k.code == " " -> lang[1]
+        k.code == " " -> "‹  " + lang[1] + "  ›"
         k.code.startsWith("e:") -> k.code.drop(2)
         k.code == "clear" -> "Clear all"
         k.code.length == 1 -> if (mode == 0 && shift > 0) k.code.uppercase() else k.code
@@ -477,7 +642,7 @@ class Board(private val ime: Ime) : View(ime) {
       val a = (now() - at) / 450f
       p.color = accent; p.alpha = (200 * (1 - a)).toInt()
       if (style == 1) { p.style = Paint.Style.STROKE; p.strokeWidth = 3 * d; c.drawCircle(x, y, 44 * d * a, p) }
-      else for (i in 0..6) c.drawCircle(x + cos(i * .9) .toFloat() * 46 * d * a, y + sin(i * .9).toFloat() * 46 * d * a, 4 * d * (1 - a), p)
+      else for (i in 0..6) { if (style == 3) { p.color = Color.HSVToColor(floatArrayOf(i * 51f, .55f, 1f)); p.alpha = (255 * (1 - a)).toInt() }; c.drawCircle(x + cos(i * .9) .toFloat() * 46 * d * a, y + sin(i * .9).toFloat() * 46 * d * a, 4 * d * (1 - a), p) }
       p.style = Paint.Style.FILL; p.alpha = 255
     }
     down?.let { k ->
@@ -488,7 +653,7 @@ class Board(private val ime: Ime) : View(ime) {
         c.drawText(if (mode == 0 && shift > 0) k.code.uppercase() else k.code, b.centerX(), b.centerY() + 10 * d, p)
       }
     }
-    if (now() - anim < 450 || now() - flash < 520 || fx.isNotEmpty() || lifted.values.any { now() - it < 240 }) postInvalidateOnAnimation()
+    if (now() - anim < 450 || now() - flash < 520 || mode == 6 || fx.isNotEmpty() || lifted.values.any { now() - it < 240 }) postInvalidateOnAnimation()
     else postInvalidateDelayed(40)
   }
 
@@ -522,7 +687,7 @@ class Board(private val ime: Ime) : View(ime) {
   private val hold = Runnable {
     val k = down ?: return@Runnable
     if (k.hint.isNotEmpty()) { used = true; ime.type(k.hint); performHapticFeedback(HapticFeedbackConstants.LONG_PRESS) }
-    else if (k.code == " ") { used = true; ime.getSystemService(InputMethodManager::class.java).showInputMethodPicker() }
+    else if (k.code == " ") { used = true; nextLang() }
   }
 
   private fun feedback() {
@@ -555,6 +720,7 @@ class Board(private val ime: Ime) : View(ime) {
           }
           if (swiping) { if (over != null && !trail.endsWith(over)) trail += over; invalidate() }
         }
+        if (down?.code == "del" && startX - x > 40 * d) { removeCallbacks(repeat); ime.deleteWord(); used = true; startX = x }
         if (down?.code == " " && abs(x - lastX) > 14 * d) {
           ime.press(if (x > lastX) KeyEvent.KEYCODE_DPAD_RIGHT else KeyEvent.KEYCODE_DPAD_LEFT)
           lastX = x; used = true; removeCallbacks(hold)
@@ -594,7 +760,7 @@ class Board(private val ime: Ime) : View(ime) {
     invalidate()
   }
 
-  private fun go(m: Int) { anim = now(); mode = m; scroll = 0f; layoutKeys() }
+  private fun go(m: Int) { if (m != 6) ime.stopVoice(); anim = now(); mode = m; scroll = 0f; layoutKeys() }
 
   private fun act(code: String) {
     if (code.startsWith("clip:")) { clips().getOrNull(code.drop(5).toInt())?.let { ime.type(it); flash = now() }; go(0); return }
